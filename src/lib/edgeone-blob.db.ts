@@ -19,7 +19,7 @@
  *      MoonTV 的寫入以單一使用者、低頻為主，此風險可接受。
  */
 
-import { Store, getStore } from '@edgeone/pages-blob';
+import { getStore,Store } from '@edgeone/pages-blob';
 
 import { AdminConfig } from './admin.types';
 import { hashPassword, isHashed, verifyPassword } from './password';
