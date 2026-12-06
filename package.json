@@ -16,7 +16,11 @@
     "format:check": "prettier -c .",
     "gen:manifest": "node scripts/generate-manifest.js",
     "postbuild": "echo 'Build completed - sitemap generation disabled'",
-    "prepare": "husky install"
+    "prepare": "husky install",
+    "build:cf": "pnpm gen:manifest && CLOUDFLARE_PAGES=1 NEXT_PUBLIC_STORAGE_TYPE=${NEXT_PUBLIC_STORAGE_TYPE:-edgeone-blob} next build",
+    "preview:cf": "opennextjs-cloudflare preview",
+    "deploy:cf": "opennextjs-cloudflare deploy",
+    "build:opennext": "pnpm gen:manifest && CLOUDFLARE_PAGES=1 NEXT_PUBLIC_STORAGE_TYPE=${NEXT_PUBLIC_STORAGE_TYPE:-edgeone-blob} opennextjs-cloudflare build"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -39,7 +43,7 @@
     "hls.js": "^1.6.10",
     "lucide-react": "^0.438.0",
     "media-icons": "^1.1.5",
-    "next": "^14.2.23",
+    "next": "^14.2.35",
     "next-pwa": "^5.6.0",
     "next-themes": "^0.4.6",
     "react": "^18.2.0",
@@ -81,7 +85,9 @@
     "prettier-plugin-tailwindcss": "^0.5.0",
     "tailwindcss": "^3.4.17",
     "typescript": "^4.9.5",
-    "webpack-obfuscator": "^3.5.1"
+    "webpack-obfuscator": "^3.5.1",
+    "@opennextjs/cloudflare": "1.15.0",
+    "wrangler": "^4.59.2"
   },
   "lint-staged": {
     "**/*.{js,jsx,ts,tsx}": [
@@ -92,5 +98,13 @@
       "prettier -w"
     ]
   },
-  "packageManager": "pnpm@10.14.0"
+  "packageManager": "pnpm@10.14.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd",
+      "unrs-resolver",
+      "javascript-obfuscator"
+    ]
+  }
 }

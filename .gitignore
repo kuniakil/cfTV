@@ -49,3 +49,13 @@ public/manifest.json
 # PWA service worker (generated)
 /public/sw.js
 /public/workbox-*.js
+
+# Cloudflare Workers / OpenNext build output
+/.open-next
+/.wrangler
+/.wrangler-dryrun
+
+# Cloudflare local dev secrets
+.dev.vars
+.dev.vars.*
+!.dev.vars.example

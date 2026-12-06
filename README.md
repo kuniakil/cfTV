@@ -1,18 +1,27 @@
-# edgeTV (MoonTV EdgeOne Pages Edition)
+# cfTV (MoonTV Cloudflare Workers Edition)
 
-> 🌐 **Fork 說明**：本專案 fork 自 [MoonTV / LunaTV](https://github.com/MoonTechLab/LunaTV)（`v100.1.3`），並針對 **Tencent Cloud EdgeOne Pages 免費版（Cloud Functions + EdgeOne Blob）** 進行適配改造，無需自建 Docker 或 Redis 即可部署運行（`feature/edgeone-pages` 分支）。
+> 🌐 **Fork 說明**：本專案 fork 自 [MoonTV / LunaTV](https://github.com/MoonTechLab/LunaTV)（`v100.1.3`），
+> 並針對 **Cloudflare Workers（免費版）** 進行適配改造 —— 目標是**一個 Cloudflare 帳號就能完成部署**，
+> 無需自建 Docker、Redis 或 VPS。
 >
 > **主要改動**：
-> - 新增 `EdgeOneBlobStorage`（`src/lib/edgeone-blob.db.ts`），以 `@edgeone/pages-blob`（API Token 模式 + timeout 保護）取代 Redis。
-> - `next.config.js` 在 `EDGEONE_PAGES=1` 時停用 `output: 'standalone'` 與 `next-pwa`，相容 OpenNext SSR 打包。
-> - 隨附 `edgeone.json`（境外 `ap-singapore`）與 Redis → Blob 遷移腳本（`scripts/migrate-redis-to-blob.mjs`）。
+> - 採用 [OpenNext for Cloudflare](https://opennext.js.org/cloudflare) adapter 產生 Worker bundle
+>   （`wrangler.jsonc` + `open-next.config.ts`）。
+> - `next.config.js` 在 `CLOUDFLARE_PAGES=1`（或 `SERVERLESS_PAGES=1`）時停用 `output: 'standalone'`
+>   與 `next-pwa`，相容 OpenNext SSR 打包。
+> - 沿用 `EdgeOneBlobStorage`（`src/lib/edgeone-blob.db.ts`）作為儲存層；Blob API 為公開 endpoint，
+>   Worker 可直接呼叫，**零 adapter 改動**。後續可改用 Cloudflare 原生的 **D1**（單一帳號、免費額度充足）。
+> - 隨附 Redis → Blob 遷移腳本（`scripts/migrate-redis-to-blob.mjs`）。
 >
-> **EdgeOne Pages 必備環境變數**：
+> **建置期環境變數**（`NEXT_PUBLIC_*` 為建置期常數，換值必須 rebuild）：
 > - `NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob`
-> - `EDGEONE_PAGES=1`
+>
+> **執行期 secrets**（`wrangler secret put`，不要寫進 repo）：
 > - `EDGEONE_BLOB_TOKEN=<你的 EdgeOne Pages API Token>`
 > - `EDGEONE_BLOB_PROJECT_ID=<你的 Pages Project ID>`
 > - `EDGEONE_BLOB_STORE=moontv`（選填，預設 `moontv`）
+>
+> 📖 部署步驟見下方〈[部署到 Cloudflare Workers](#部署到-cloudflare-workers)〉。
 
 <div align="center">
   <img src="public/logo.png" alt="MoonTV Logo" width="120">
@@ -57,6 +66,8 @@
 
 - [技术栈](#技术栈)
 - [部署](#部署)
+  - [部署到 Cloudflare Workers（免費版）](#部署到-cloudflare-workers免費版)
+  - [EdgeOne Pages 部署](#edgeone-pages-部署免費版推薦)
   - [一键部署](#zeabur-一键部署)
   - [Docker 部署](#Kvrocks-存储推荐)
 - [配置文件](#配置文件)
@@ -83,6 +94,84 @@
 
 ## 部署
 
+### 部署到 Cloudflare Workers（免費版）
+
+本分支已針對 **Cloudflare Workers** 完成適配，使用 [OpenNext for Cloudflare](https://opennext.js.org/cloudflare)
+把 Next.js 14 SSR 打包成 Worker。目標是**一個 Cloudflare 帳號就能部署**。
+
+> ⚠️ **CPU 限制**：Workers **免費版每次請求只有 10 ms CPU**（文件值；實測容忍度較寬）。
+> 免費版每日 **100,000 次請求**。若流量較大，可改用 Paid（$5/月，含 1000 萬次請求/月）。
+
+#### 1. 安裝依賴
+
+```bash
+pnpm install
+```
+
+#### 2. 建置 Worker bundle
+
+```bash
+# NEXT_PUBLIC_STORAGE_TYPE 是「建置期常數」，換值必須 rebuild
+NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob pnpm build:opennext
+```
+
+產出 `.open-next/worker.js`（Worker 進入點）與 `.open-next/assets/`（靜態資源）。
+
+#### 3. 設定 Worker 名稱與環境變數
+
+編輯 `wrangler.jsonc`：
+
+```jsonc
+{
+  "name": "your-worker-name",   // ← 改成你自己的 Worker 名稱
+  "vars": {
+    "NEXT_PUBLIC_STORAGE_TYPE": "edgeone-blob"
+  }
+}
+```
+
+設定 runtime secrets（**不要寫進 repo**）：
+
+```bash
+npx wrangler secret put EDGEONE_BLOB_TOKEN
+npx wrangler secret put EDGEONE_BLOB_PROJECT_ID
+npx wrangler secret put USERNAME     # 選填，管理員帳號
+npx wrangler secret put PASSWORD     # 選填，管理員密碼
+```
+
+#### 4. 部署
+
+```bash
+npx wrangler deploy
+```
+
+部署完成後會得到 `https://<your-worker-name>.<your-subdomain>.workers.dev` 網址。
+
+#### 5. 本機預覽
+
+```bash
+pnpm preview:cf
+```
+
+#### 儲存層
+
+目前沿用 **EdgeOne Blob**（`@edgeone/pages-blob`，API Token 模式）。Blob API 端點
+`https://blob-sts.edgeone.site/` 是公開 hostname，Worker 可直接呼叫，**零 adapter 改動**，
+也因此能把「Workers 能不能跑 SSR」與「儲存層選型」兩個問題分開驗證。
+
+若要改成**純 Cloudflare** 的儲存（單一帳號、免費額度充足），推薦 **D1**：
+
+| | KV | **D1** | R2 |
+|---|---|---|---|
+| 免費額度 | 100k 讀/日、**1k 寫/日** | 5M 行讀/日、100k 行寫/日 | 10 GB-月 |
+| 最終一致性 | 60 秒 | 讀己寫即時 | — |
+| KV / List 語意 | ✅ | ✅（SQL） | ❌ |
+
+KV 的 1,000 寫入/日與 60 秒最終一致性對「收藏 / 播放記錄」這種讀多寫少的場景是致命的
+（使用者按了收藏，另一個裝置要等 60 秒才看得到）。D1 沒有這個問題。
+
+---
+
 ### EdgeOne Pages 部署（免費版推薦）
 
 本分支已針對 **Tencent Cloud EdgeOne Pages（Makers）** 免費版完成適配，後端運行於新加坡節點（`ap-singapore`）的 Node.js Cloud Function，資料儲存使用 **EdgeOne Blob**（無需自建 Docker / Redis）。
@@ -101,7 +190,6 @@
    - `USERNAME=admin`、`PASSWORD=<你的管理員密碼>`
 3. **建置與部署**
    ```bash
-   git checkout feature/edgeone-pages
    pnpm install
    edgeone makers deploy
    ```
@@ -378,7 +466,10 @@ dockge/komodo 等 docker compose UI 也有自动更新功能
 | SITE_BASE                           | 站点 url              |       形如 https://example.com                  | 空                                                                                                                     |
 | NEXT_PUBLIC_SITE_NAME               | 站点名称                                     | 任意字符串                       | MoonTV                                                                                                                     |
 | ANNOUNCEMENT                        | 站点公告                                     | 任意字符串                       | 本网站仅提供影视信息搜索服务，所有内容均来自第三方网站。本站不存储任何视频资源，不对任何内容的准确性、合法性、完整性负责。 |
-| NEXT_PUBLIC_STORAGE_TYPE            | 播放记录/收藏的存储方式                      | redis、kvrocks、upstash | 无默认，必填字段                                                                                                               |
+| NEXT_PUBLIC_STORAGE_TYPE            | 播放记录/收藏的存储方式                      | redis、kvrocks、upstash、**edgeone-blob** | 无默认，必填字段                                                                                                               |
+| EDGEONE_BLOB_TOKEN                  | EdgeOne Blob API Token（edgeone-blob 儲存層必填） | 任意字符串                | 空                                                                                                                         |
+| EDGEONE_BLOB_PROJECT_ID             | EdgeOne Pages Project ID（edgeone-blob 儲存層必填） | 形如 makers-xxxxxx         | 空                                                                                                                         |
+| EDGEONE_BLOB_STORE                  | EdgeOne Blob store 名稱                       | 任意字符串                       | moontv                                                                                                                    |
 | KVROCKS_URL                           | kvrocks 连接 url                               | 连接 url                         | 空                                                                                                                         |
 | REDIS_URL                           | redis 连接 url                               | 连接 url                         | 空                                                                                                                         |
 | UPSTASH_URL                         | upstash redis 连接 url                       | 连接 url                         | 空                                                                                                                         |
@@ -426,38 +517,12 @@ v100.0.0 以上版本可配合 [Selene](https://github.com/MoonTechLab/Selene) �
 
 ### 部署
 
-### EdgeOne Pages 部署（免費版推薦）
+部署方式（Cloudflare Workers / EdgeOne Pages / Docker）請見上方〈[部署](#部署)〉章節。
+無論用哪種平台，**都務必**：
 
-本分支已針對 **Tencent Cloud EdgeOne Pages（Makers）** 免費版完成適配，後端運行於新加坡節點（`ap-singapore`）的 Node.js Cloud Function，資料儲存使用 **EdgeOne Blob**（無需自建 Docker / Redis）。
-
-1. **安裝 CLI 並登入**
-   ```bash
-   npm i -g edgeone
-   edgeone login
-   ```
-2. **建立專案並設定環境變數**（於 EdgeOne Console 或使用 `edgeone makers env set`）：
-   - `NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob`
-   - `EDGEONE_PAGES=1`
-   - `EDGEONE_BLOB_TOKEN=<你的 EdgeOne Pages API Token>`
-   - `EDGEONE_BLOB_PROJECT_ID=<你的 Pages Project ID，如 makers-xxxxxx>`
-   - `EDGEONE_BLOB_STORE=moontv`（選填，預設 `moontv`）
-   - `USERNAME=admin`、`PASSWORD=<你的管理員密碼>`
-3. **建置與部署**
-   ```bash
-   git checkout feature/edgeone-pages
-   pnpm install
-   edgeone makers deploy
-   ```
-4. **（選用）從既有的 Redis 遷移資料**
-   ```bash
-   EDGEONE_BLOB_TOKEN=... EDGEONE_BLOB_PROJECT_ID=... \
-     node scripts/migrate-redis-to-blob.mjs <redis-dump.json>
-   ```
-   > ⚠️ 遷移前建議先 redeploy 一次重置 warm function instances，避免記憶體快取覆蓋新資料。
-5. **綁定自訂網域**
-   - 在 EdgeOne Console「域名管理」新增自訂網域並完成 TXT 歸屬權驗證。
-   - 在 DNS 服務商（如 Cloudflare）新增顯式 `CNAME` 指向 EdgeOne 提供的位址（`*.pages.dnsoe*.com`），**務必關閉代理（DNS-only / 灰雲）**。
-   - 在 EdgeOne Console「HTTPS 配置」申請免費 SSL 憑證（自動驗證、90 天自動續簽）。
+- 設定 `PASSWORD` 環境變數 / secret，開啟密碼保護
+- 關閉公網註冊（避免被拿來當免費 API 轉載）
+- 不要把 `.dev.vars` / `.env` / secret 的值提交到 git
 
 ---要求
 

@@ -1,0 +1,33 @@
+{
+  // cfTV — Cloudflare Workers 部署設定
+  // 文件：https://opennext.js.org/cloudflare/get-started
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  "name": "cftv-test",
+  "main": ".open-next/worker.js",
+
+  // nodejs_compat 需要 compatibility_date >= 2024-09-23
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+
+  // 不啟用 Smart Placement → Worker 直接在離使用者最近的 PoP 執行（延遲最低）
+  "placement": {
+    "mode": "off"
+  },
+
+  "observability": {
+    "enabled": true
+  },
+
+  // 儲存層用 EdgeOne Blob（實驗用，endpoint 為公開 hostname，Worker 可直接呼叫）
+  // 若要改成 Cloudflare 原生儲存（D1 / KV / R2），請見 README 的〈儲存層〉章節。
+  // ⚠️ NEXT_PUBLIC_* 是**建置期**常數，換值必須重新 build。
+  "vars": {
+    "NEXT_PUBLIC_STORAGE_TYPE": "edgeone-blob"
+  }
+}

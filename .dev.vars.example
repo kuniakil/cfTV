@@ -1,0 +1,7 @@
+# Cloudflare Workers 本機開發用的 secrets（複製成 .dev.vars 後填入）
+# .dev.vars 已被 .gitignore 擋掉，不會進 git
+
+# EdgeOne Blob（API token 模式）— 儲存層憑證
+EDGEONE_BLOB_TOKEN=
+EDGEONE_BLOB_PROJECT_ID=
+EDGEONE_BLOB_STORE=moontv
