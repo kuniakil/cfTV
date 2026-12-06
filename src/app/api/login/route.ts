@@ -14,6 +14,7 @@ const STORAGE_TYPE =
     | 'upstash'
     | 'kvrocks'
     | 'edgeone-blob'
+    | 'd1'
     | undefined) || 'localstorage';
 
 // 生成签名

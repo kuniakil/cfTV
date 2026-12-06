@@ -1,13 +1,14 @@
 /* eslint-disable no-console, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
 import { AdminConfig } from './admin.types';
+import { D1Storage } from './d1.db';
 import { EdgeOneBlobStorage } from './edgeone-blob.db';
 import { KvrocksStorage } from './kvrocks.db';
 import { RedisStorage } from './redis.db';
 import { Favorite, IStorage, PlayRecord, SkipConfig } from './types';
 import { UpstashRedisStorage } from './upstash.db';
 
-// storage type 常量: 'localstorage' | 'redis' | 'upstash' | 'edgeone-blob'，默认 'localstorage'
+// storage type 常量: 'localstorage' | 'redis' | 'upstash' | 'kvrocks' | 'edgeone-blob' | 'd1'，默认 'localstorage'
 const STORAGE_TYPE =
   (process.env.NEXT_PUBLIC_STORAGE_TYPE as
     | 'localstorage'
@@ -15,6 +16,7 @@ const STORAGE_TYPE =
     | 'upstash'
     | 'kvrocks'
     | 'edgeone-blob'
+    | 'd1'
     | undefined) || 'localstorage';
 
 // 创建存储实例
@@ -28,6 +30,8 @@ function createStorage(): IStorage {
       return new KvrocksStorage();
     case 'edgeone-blob':
       return new EdgeOneBlobStorage();
+    case 'd1':
+      return new D1Storage();
     case 'localstorage':
     default:
       return null as unknown as IStorage;

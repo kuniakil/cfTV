@@ -1637,6 +1637,10 @@ function PlayPageClient() {
         if (process.env.NEXT_PUBLIC_STORAGE_TYPE === 'edgeone-blob') {
           interval = 20000;
         }
+        // D1 每次播放進度寫入都是一次 INSERT ... ON CONFLICT，同樣降低頻率
+        if (process.env.NEXT_PUBLIC_STORAGE_TYPE === 'd1') {
+          interval = 20000;
+        }
         if (now - lastSaveTimeRef.current > interval) {
           saveCurrentPlayProgress();
           lastSaveTimeRef.current = now;

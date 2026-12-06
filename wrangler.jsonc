@@ -24,10 +24,19 @@
     "enabled": true
   },
 
-  // 儲存層用 EdgeOne Blob（實驗用，endpoint 為公開 hostname，Worker 可直接呼叫）
-  // 若要改成 Cloudflare 原生儲存（D1 / KV / R2），請見 README 的〈儲存層〉章節。
+  // 儲存層用 Cloudflare D1（單一 Cloudflare 帳號即可完整部署，免費額度足夠個人使用）
   // ⚠️ NEXT_PUBLIC_* 是**建置期**常數，換值必須重新 build。
   "vars": {
-    "NEXT_PUBLIC_STORAGE_TYPE": "edgeone-blob"
-  }
+    "NEXT_PUBLIC_STORAGE_TYPE": "d1"
+  },
+
+  // D1 binding：database_id 請換成你自己 `wrangler d1 create` 產生的值
+  "d1_databases": [
+    {
+      "binding": "MOONTV_DB",
+      "database_name": "cftv-db",
+      "database_id": "YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ]
 }
