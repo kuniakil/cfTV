@@ -50,12 +50,28 @@ function sqlString(value) {
 
 const rows = [];
 
+/**
+ * 寫入一列。
+ *
+ * ⚠️ `type` 決定 value 要不要做 JSON 編碼 —— 必須與
+ *    `src/lib/d1.db.ts` 的 adapter 行為一致，否則資料讀不出來：
+ *
+ *   * `'string'` → **raw 字串**（adapter 的 `writeValue` 不做 JSON 編碼）
+ *     - `u:<user>:pwd` 存的是 `salt:hash`，多一層引號會讓
+ *       `verifyPassword` 的格式檢查失敗 → 密碼驗證失效
+ *     - `admin:config` 存的本身已是 JSON 字串，adapter 端
+ *       `getAdminConfig` 會 `JSON.parse` 它 → 再編碼一次就變成字串
+ *   * `'hash'` / `'list'` / `'set'` → JSON 編碼
+ *     （adapter 的 `writeHashField` / `writeArray` 本身會 `JSON.stringify`）
+ */
 function pushRow(docKey, type, field, value) {
+  const encoded =
+    type === 'string' ? String(value ?? '') : JSON.stringify(value ?? null);
   rows.push(
     `INSERT INTO docs (doc_key, type, field, value, updated_at) VALUES (${sqlString(
       docKey
     )}, ${sqlString(type)}, ${sqlString(field)}, ${sqlString(
-      JSON.stringify(value ?? null)
+      encoded
     )}, ${Date.now()}) ON CONFLICT (doc_key, type, field) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
   );
 }
@@ -85,11 +101,12 @@ for (const key of Object.keys(raw).sort()) {
   }
 }
 
+// ⚠️ 不要包 BEGIN/COMMIT：D1 明確拒絕 SQL 層的交易指令
+//    （「To execute a transaction, please use the state.storage.transaction() APIs」）。
+//    這裡每一列都是單獨的 UPSERT，重複執行也安全（ON CONFLICT DO UPDATE）。
 const sql = [
   '-- 由 scripts/migrate-redis-to-d1.mjs 產生',
-  'BEGIN;',
   ...rows,
-  'COMMIT;',
   '',
 ].join('\n');
 

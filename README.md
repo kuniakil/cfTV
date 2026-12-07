@@ -90,7 +90,7 @@
 - [部署](#部署)
   - [部署到 Cloudflare Workers](#部署到-cloudflare-workers)
   - [免費方案實測資料](#免費方案實測資料)
-  - [從既有 Redis 遷移資料](#從既有-redis-遷移資料)
+  - [從既有 Redis / EdgeOne Blob 遷移資料](#從既有-redis--edgeone-blob-遷移資料)
   - [EdgeOne Pages 部署](#edgeone-pages-部署免費版推薦)
   - [一键部署](#zeabur-一键部署)
   - [Docker 部署](#Kvrocks-存储推荐)
@@ -296,9 +296,28 @@ MoonTV 的 `/api/search` 會對所有可用來源平行扇出（實測 39 個來
 
 ---
 
-### 從既有 Redis 遷移資料
+### 從既有 Redis / EdgeOne Blob 遷移資料
 
-若你原本用 Redis / Kvrocks 跑 MoonTV，可以搬資料進 D1：
+若你原本用 Redis / Kvrocks / EdgeOne Blob 跑 MoonTV，可以搬資料進 D1。
+
+#### 從 EdgeOne Blob 遷移（本 repo 的前身就是 EdgeOne 版）
+
+```bash
+# 1. 匯出 Blob store（需 EDGEONE_BLOB_TOKEN / EDGEONE_BLOB_PROJECT_ID）
+EDGEONE_BLOB_TOKEN=... EDGEONE_BLOB_PROJECT_ID=makers-xxxx \
+  node scripts/export-edgeone-blob.mjs dump.json
+
+# 2. 轉成 D1 SQL
+node scripts/migrate-redis-to-d1.mjs dump.json out.sql
+
+# 3. 匯入
+npx wrangler d1 execute cftv-db --remote --file=out.sql
+```
+
+> 匯出的 JSON 格式與 Redis dump **完全相同**（`{ "<key>": { "type": ..., "data": ... } }`），
+> 所以兩條路徑可以共用同一支遷移腳本。
+
+#### 從 Redis 遷移
 
 ```bash
 # 1. 匯出 Redis 成 JSON（每個 key 對應一筆 {type, data}）
@@ -316,12 +335,19 @@ npx wrangler d1 execute cftv-db --remote --file=out.sql
 
 | Redis | D1 |
 |---|---|
-| string | `type='string'`, `field=''` |
-| hash | `type='hash'`，**每個 field 一列** |
-| list | `type='list'`, `field=''` |
-| set | `type='set'`, `field=''` |
+| string | `type='string'`, `field=''`，**value 存 raw 字串** |
+| hash | `type='hash'`，**每個 field 一列**，value 為 JSON |
+| list | `type='list'`, `field=''`，value 為 JSON 陣列 |
+| set | `type='set'`, `field=''`，value 為 JSON 陣列 |
 
 > ⚠️ Redis 的 hash value 是 **JSON 字串**，遷移時腳本會自動把可解析的轉成物件。
+
+> ⚠️ `string` 型別的值**不做 JSON 編碼**，這是刻意的：
+> `u:<user>:pwd` 存的是 `salt:hash`，多包一層引號會讓密碼驗證的格式檢查失效；
+> `admin:config` 存的本身已是 JSON 字串，再編碼一次會讓後端讀不出設定。
+
+> ⚠️ 產生的 SQL **不含 `BEGIN`/`COMMIT`** —— D1 明確拒絕 SQL 層的交易指令。
+> 每列都是獨立的 UPSERT，重複執行安全。
 
 
 ### EdgeOne Pages 部署（免費版推薦）
