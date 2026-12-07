@@ -1,7 +1,7 @@
 # cfTV (MoonTV Cloudflare Workers Edition)
 
 > 🌐 **Fork 說明**：本專案 fork 自 [MoonTV / LunaTV](https://github.com/MoonTechLab/LunaTV)（`v100.1.3`），
-> 並針對 **Cloudflare Workers（免費版）** 進行適配改造 —— 目標是**一個 Cloudflare 帳號就能完成部署**，
+> 並針對 **Cloudflare Workers** 進行適配改造 —— 目標是**一個 Cloudflare 帳號就能完成部署**，
 > 無需自建 Docker、Redis 或 VPS。
 >
 > **主要改動**：
@@ -9,19 +9,41 @@
 >   （`wrangler.jsonc` + `open-next.config.ts`）。
 > - `next.config.js` 在 `CLOUDFLARE_PAGES=1`（或 `SERVERLESS_PAGES=1`）時停用 `output: 'standalone'`
 >   與 `next-pwa`，相容 OpenNext SSR 打包。
-> - 沿用 `EdgeOneBlobStorage`（`src/lib/edgeone-blob.db.ts`）作為儲存層；Blob API 為公開 endpoint，
->   Worker 可直接呼叫，**零 adapter 改動**。後續可改用 Cloudflare 原生的 **D1**（單一帳號、免費額度充足）。
-> - 隨附 Redis → Blob 遷移腳本（`scripts/migrate-redis-to-blob.mjs`）。
+> - **新增 D1 儲存層 adapter**（`src/lib/d1.db.ts`）：Cloudflare 原生 D1，單一 CF 帳號即可完整部署。
+> - 隨附 Redis → D1 遷移腳本（`scripts/migrate-redis-to-d1.mjs`）與 Redis → Blob 遷移腳本
+>   （`scripts/migrate-redis-to-blob.mjs`，EdgeOne 部署用）。
 >
 > **建置期環境變數**（`NEXT_PUBLIC_*` 為建置期常數，換值必須 rebuild）：
-> - `NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob`
+> - `NEXT_PUBLIC_STORAGE_TYPE=d1`
 >
 > **執行期 secrets**（`wrangler secret put`，不要寫進 repo）：
-> - `EDGEONE_BLOB_TOKEN=<你的 EdgeOne Pages API Token>`
-> - `EDGEONE_BLOB_PROJECT_ID=<你的 Pages Project ID>`
-> - `EDGEONE_BLOB_STORE=moontv`（選填，預設 `moontv`）
+> - `USERNAME=<管理員帳號>`（選填）
+> - `PASSWORD=<管理員密碼>`（選填）
 >
 > 📖 部署步驟見下方〈[部署到 Cloudflare Workers](#部署到-cloudflare-workers)〉。
+>
+> ---
+>
+> ## ⚠️ 免費方案能不能跑？先看這段
+>
+> **2026-12-07 的實測結論：Workers 免費版「低流量可用，高併發會 1102」。**
+>
+> Cloudflare Workers 免費版官方限制是 **每次請求 10 ms CPU**、**50 次 subrequests**、
+> **6 個同時開啟的連線**、**每日 100,000 次請求**。MoonTV 的 Next.js SSR 每請求 CPU
+> **p50 落在 4–19 ms**（已高於 10 ms 官方值，靠 isolate 的寬限預算存活），所以：
+>
+> | 流量型態 | 實測結果 |
+> |---|---|
+> | 0.5 秒間隔（≈2 rps）× 465 請求 | **零失敗** ✅ |
+> | 2 秒間隔（≈0.5 rps）× 210 請求 | **零失敗** ✅ |
+> | 20 併發 × 3 輪 = 180 請求 | **7 個 `503 error code: 1102`** ⚠️ |
+> | 只打 `/api/server-config`（CPU 4 ms）× 500 請求 | 零失敗 ✅ |
+>
+> **所以：個人自用、影音庫好友小圈子的分享 → 沒問題。**
+> **公開給不特定流量、或預期有人同時搜尋 → 會踩 1102。**
+>
+> 想穩定 → Workers **Paid $5/月**（CPU 30 秒、subrequests 10,000），或自架 VPS / EdgeOne Pages。
+> 完整實測數據與方法論見〈[免費方案實測資料](#免費方案實測資料)〉。
 
 <div align="center">
   <img src="public/logo.png" alt="MoonTV Logo" width="120">
@@ -66,7 +88,9 @@
 
 - [技术栈](#技术栈)
 - [部署](#部署)
-  - [部署到 Cloudflare Workers（免費版）](#部署到-cloudflare-workers免費版)
+  - [部署到 Cloudflare Workers](#部署到-cloudflare-workers)
+  - [免費方案實測資料](#免費方案實測資料)
+  - [從既有 Redis 遷移資料](#從既有-redis-遷移資料)
   - [EdgeOne Pages 部署](#edgeone-pages-部署免費版推薦)
   - [一键部署](#zeabur-一键部署)
   - [Docker 部署](#Kvrocks-存储推荐)
@@ -94,13 +118,19 @@
 
 ## 部署
 
-### 部署到 Cloudflare Workers（免費版）
+### 部署到 Cloudflare Workers
 
 本分支已針對 **Cloudflare Workers** 完成適配，使用 [OpenNext for Cloudflare](https://opennext.js.org/cloudflare)
-把 Next.js 14 SSR 打包成 Worker。目標是**一個 Cloudflare 帳號就能部署**。
+把 Next.js 14 SSR 打包成 Worker。目標是**一個 Cloudflare 帳號就能部署**（Worker + D1）。
 
-> ⚠️ **CPU 限制**：Workers **免費版每次請求只有 10 ms CPU**（文件值；實測容忍度較寬）。
-> 免費版每日 **100,000 次請求**。若流量較大，可改用 Paid（$5/月，含 1000 萬次請求/月）。
+> ⚠️ **先讀 README 開頭的〈免費方案能不能跑？〉那一段**：
+> 免費版每次請求只有 10 ms CPU、50 次 subrequests、每日 10 萬次請求。
+> 低流量可用，高併發會回 `503 error code: 1102`。
+
+#### 0. 需求
+
+- Cloudflare 帳號（免費即可）
+- Node.js 20+、pnpm
 
 #### 1. 安裝依賴
 
@@ -108,16 +138,48 @@
 pnpm install
 ```
 
-#### 2. 建置 Worker bundle
+#### 2. 建立 D1 資料庫
+
+```bash
+npx wrangler d1 create cftv-db
+```
+
+輸出裡會有一個 `database_id`（UUID）。把它填進 `wrangler.jsonc`：
+
+```jsonc
+"d1_databases": [
+  {
+    "binding": "MOONTV_DB",
+    "database_name": "cftv-db",
+    "database_id": "YOUR_D1_DATABASE_ID",   // ← 換成上一步的 UUID
+    "migrations_dir": "migrations"
+  }
+]
+```
+
+套用 schema：
+
+```bash
+npx wrangler d1 execute cftv-db --remote --file=./migrations/0001_init.sql
+```
+
+> Schema 只有一張表 `docs(doc_key, type, field, value, updated_at)`，
+> 主鍵 `(doc_key, type, field)` —— hash 採「一個欄位一列」，
+> 寫入是單列 UPSERT，等同 Redis `HSET` 的 per-field 原子性。
+
+#### 3. 建置 Worker bundle
 
 ```bash
 # NEXT_PUBLIC_STORAGE_TYPE 是「建置期常數」，換值必須 rebuild
-NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob pnpm build:opennext
+NEXT_PUBLIC_STORAGE_TYPE=d1 pnpm build:opennext
 ```
 
 產出 `.open-next/worker.js`（Worker 進入點）與 `.open-next/assets/`（靜態資源）。
 
-#### 3. 設定 Worker 名稱與環境變數
+> ⚠️ `pnpm build:opennext` 必須讓 OpenNext 自己去跑 `next build`
+> —— **不要**加 `SKIP_NEXT_APP_BUILD=1`，否則會拿到殘缺的 bundle。
+
+#### 4. 設定 Worker 名稱與環境變數
 
 編輯 `wrangler.jsonc`：
 
@@ -125,7 +187,7 @@ NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob pnpm build:opennext
 {
   "name": "your-worker-name",   // ← 改成你自己的 Worker 名稱
   "vars": {
-    "NEXT_PUBLIC_STORAGE_TYPE": "edgeone-blob"
+    "NEXT_PUBLIC_STORAGE_TYPE": "d1"
   }
 }
 ```
@@ -133,13 +195,11 @@ NEXT_PUBLIC_STORAGE_TYPE=edgeone-blob pnpm build:opennext
 設定 runtime secrets（**不要寫進 repo**）：
 
 ```bash
-npx wrangler secret put EDGEONE_BLOB_TOKEN
-npx wrangler secret put EDGEONE_BLOB_PROJECT_ID
 npx wrangler secret put USERNAME     # 選填，管理員帳號
 npx wrangler secret put PASSWORD     # 選填，管理員密碼
 ```
 
-#### 4. 部署
+#### 5. 部署
 
 ```bash
 npx wrangler deploy
@@ -147,30 +207,105 @@ npx wrangler deploy
 
 部署完成後會得到 `https://<your-worker-name>.<your-subdomain>.workers.dev` 網址。
 
-#### 5. 本機預覽
+首次進入後請到後台填入你自己的**影片來源 / 直播源**（本專案是空殼，不內建任何來源），
+以及**設定密碼並關閉公開註冊**。
+
+#### 6. 本機預覽
 
 ```bash
 pnpm preview:cf
 ```
 
-#### 儲存層
+#### 儲存層比較
 
-目前沿用 **EdgeOne Blob**（`@edgeone/pages-blob`，API Token 模式）。Blob API 端點
-`https://blob-sts.edgeone.site/` 是公開 hostname，Worker 可直接呼叫，**零 adapter 改動**，
-也因此能把「Workers 能不能跑 SSR」與「儲存層選型」兩個問題分開驗證。
-
-若要改成**純 Cloudflare** 的儲存（單一帳號、免費額度充足），推薦 **D1**：
-
-| | KV | **D1** | R2 |
+| | KV | **D1** ✅ | EdgeOne Blob |
 |---|---|---|---|
-| 免費額度 | 100k 讀/日、**1k 寫/日** | 5M 行讀/日、100k 行寫/日 | 10 GB-月 |
-| 最終一致性 | 60 秒 | 讀己寫即時 | — |
-| KV / List 語意 | ✅ | ✅（SQL） | ❌ |
+| 免費額度 | 100k 讀/日、**1k 寫/日** | 5M 行讀/日、100k 行寫/日 | 依 EdgeOne 方案 |
+| 最終一致性 | 60 秒 | 讀己寫即時 | 強一致 |
+| 需要 EdgeOne 帳號 | ❌ | ❌ | ✅ |
 
 KV 的 1,000 寫入/日與 60 秒最終一致性對「收藏 / 播放記錄」這種讀多寫少的場景是致命的
-（使用者按了收藏，另一個裝置要等 60 秒才看得到）。D1 沒有這個問題。
+（使用者按了收藏，另一個裝置要等 60 秒才看得到）。D1 沒有這個問題，且是 CF 原生 binding，
+CPU 成本比走網路的 Blob 更低。
 
 ---
+
+#### 免費方案實測資料
+
+> 全部在 Cloudflare Workers **免費版**、MoonTV + D1 的實際部署上量測（2026-12-07）。
+
+**MoonTV SSR 每請求 CPU（p50，Workers tail 觀測）**
+
+| 端點 | CPU p50 |
+|---|---|
+| `/api/server-config` | 4 ms |
+| `/login` | 8 ms |
+| `/api/search` | 16 ms |
+| `/search` | 17 ms |
+| `/`（首頁 SSR） | 19 ms |
+
+**持續流量下的失敗率**（上表）
+
+**機制說明**
+
+官方文件寫免費版 CPU 上限 10 ms/請求，但實測發現：
+
+- 單一請求偶爾可以跑到 50–178 ms 仍回 200 —— 官方稱之為 isolate 的
+  *"built-in flexibility"*，允許 Worker **偶爾**超出設定限制。
+- 但「**若持續超標，執行會被按設定值（10 ms）終止**」→ 回 `503 error code: 1102`。
+- **每請求 CPU 越高，寬限預算耗盡得越快。** 用固定迭代次數的 burner 量到：
+
+| 每請求 CPU | 結果 |
+|---|---|
+| 5 ms | 400 次連續全 200 |
+| 14 ms | 400 次連續全 200 |
+| 50 ms | **217 次後**開始 1102 |
+| 178 ms | **第 4 次**就 1102 |
+
+**另一條獨立硬限制：50 subrequests / 請求。** 實測同一個 invocation 發 60 個 `fetch`，
+只有 50 個成功，其餘拋 `Too many subrequests by single Worker invocation`。
+MoonTV 的 `/api/search` 會對所有可用來源平行扇出（實測 39 個來源、686 筆結果），
+**很容易踩到這條** —— 這也是限制搜尋來源數量的原因之一。
+
+> 💡 **量測方法論（重要）**：不要用 `while (Date.now() - t0 < ms)` 型 burner。
+> **workerd 會量化時間**，忙碌迴圈裡 `Date.now()` 不推進 → 變成無限循環，
+> 量到的是另一個（更高的）限制而不是 CPU 牆。請用**固定迭代次數**，
+> 並量「持續流量下第 N 個請求失敗」，而不是「單一請求能跑多少 ms」。
+
+---
+
+#### CF Workers vs EdgeOne Pages
+
+兩個免費方案的 Cloud Function / Worker 執行環境差異很大：
+
+| | **Cloudflare Workers（本分支主線）** | EdgeOne Pages |
+|---|---|---|
+| 執行位置 | 離使用者最近的 PoP（台灣 ~5–15 ms） | 固定 `ap-singapore`（台灣 RTT 150–250 ms，且**不可改**） |
+| CPU 限制 | Free **10 ms/請求**（靠寬限存活，高併發 1102） | 無同等嚴苛的 per-request CPU 牆 |
+| 儲存層 | D1（原生 binding，免費額度充足） | EdgeOne Blob（需 EdgeOne 帳號 + API Token） |
+| 依賴 | 單一 Cloudflare 帳號 | Cloudflare + EdgeOne 兩個帳號 |
+| 適合 | 自用、低流量分享、極低延遲 | 公開分享、流量較大 |
+
+→ **延遲敏感（台灣使用者）＋低流量** → Workers。
+→ **公開給不特定流量** → EdgeOne Pages 或 Workers Paid。
+
+---
+
+### 從既有 Redis 遷移資料
+
+若你原本用 Redis / Kvrocks 跑 MoonTV，可以搬資料進 D1：
+
+```bash
+# 1. 匯出 Redis
+redis-cli --rdb dump.rdb
+
+# 2. 轉成 D1 SQL
+node scripts/migrate-redis-to-d1.mjs dump.rdb out.sql
+
+# 3. 匯入
+npx wrangler d1 execute cftv-db --remote --file=out.sql
+```
+
 
 ### EdgeOne Pages 部署（免費版推薦）
 
@@ -466,7 +601,7 @@ dockge/komodo 等 docker compose UI 也有自动更新功能
 | SITE_BASE                           | 站点 url              |       形如 https://example.com                  | 空                                                                                                                     |
 | NEXT_PUBLIC_SITE_NAME               | 站点名称                                     | 任意字符串                       | MoonTV                                                                                                                     |
 | ANNOUNCEMENT                        | 站点公告                                     | 任意字符串                       | 本网站仅提供影视信息搜索服务，所有内容均来自第三方网站。本站不存储任何视频资源，不对任何内容的准确性、合法性、完整性负责。 |
-| NEXT_PUBLIC_STORAGE_TYPE            | 播放记录/收藏的存储方式                      | redis、kvrocks、upstash、**edgeone-blob** | 无默认，必填字段                                                                                                               |
+| NEXT_PUBLIC_STORAGE_TYPE            | 播放记录/收藏的存储方式                      | redis、kvrocks、upstash、**d1**、**edgeone-blob** | 无默认，必填字段                                                                                                               |
 | EDGEONE_BLOB_TOKEN                  | EdgeOne Blob API Token（edgeone-blob 儲存層必填） | 任意字符串                | 空                                                                                                                         |
 | EDGEONE_BLOB_PROJECT_ID             | EdgeOne Pages Project ID（edgeone-blob 儲存層必填） | 形如 makers-xxxxxx         | 空                                                                                                                         |
 | EDGEONE_BLOB_STORE                  | EdgeOne Blob store 名稱                       | 任意字符串                       | moontv                                                                                                                    |
