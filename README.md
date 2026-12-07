@@ -296,15 +296,27 @@ MoonTV 的 `/api/search` 會對所有可用來源平行扇出（實測 39 個來
 若你原本用 Redis / Kvrocks 跑 MoonTV，可以搬資料進 D1：
 
 ```bash
-# 1. 匯出 Redis
-redis-cli --rdb dump.rdb
+# 1. 匯出 Redis 成 JSON（每個 key 對應一筆 {type, data}）
+#    格式：{ "admin:config": { "type": "string", "data": "..." }, ... }
+redis-cli --json ... > dump.json
 
-# 2. 轉成 D1 SQL
-node scripts/migrate-redis-to-d1.mjs dump.rdb out.sql
+# 2. 轉成 D1 SQL（預設輸出 out.sql）
+node scripts/migrate-redis-to-d1.mjs dump.json out.sql
 
 # 3. 匯入
 npx wrangler d1 execute cftv-db --remote --file=out.sql
 ```
+
+型別對應（與 `src/lib/d1.db.ts` 一致）：
+
+| Redis | D1 |
+|---|---|
+| string | `type='string'`, `field=''` |
+| hash | `type='hash'`，**每個 field 一列** |
+| list | `type='list'`, `field=''` |
+| set | `type='set'`, `field=''` |
+
+> ⚠️ Redis 的 hash value 是 **JSON 字串**，遷移時腳本會自動把可解析的轉成物件。
 
 
 ### EdgeOne Pages 部署（免費版推薦）
