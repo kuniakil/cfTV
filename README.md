@@ -279,6 +279,43 @@ MoonTV 的 `/api/search` 會對所有可用來源平行扇出（實測 39 個來
 
 ---
 
+#### ⚠️ Workers 專屬的坑：module 層級的 Promise 不能跨請求共用
+
+這一條**只會在 Workers 上炸**，同一份程式碼搬到 EdgeOne Pages（Node.js
+Cloud Function，單請求序列化）不會有問題 —— 所以很容易在移植時踩到。
+
+Workers 的一個 isolate 會**並行**服務多個請求，而 module 層級的變數在
+isolate 存活期間是共用的。若把 Promise 存在 module 層級讓其他請求 await，
+會撞上 `handle_cross_request_promise_resolution` 相容性旗標：
+
+```
+Error: This promise was created by a request that has since ended,
+so it can never settle.
+```
+
+**症狀**：間歇性 500，而且 **CPU time 只有 3–4 ms** —— 不會被誤導成 CPU 限流。
+實測 `/api/favorites` 約 1/3 的請求回 500、其餘 200。
+
+**規則**：
+
+| 可以 module 層級共用 | 不可以 |
+|---|---|
+| 純值（`cachedConfig`、`migrated` 旗標） | **Promise**（`envPromise`、`pendingConfig`、`runningJob`） |
+
+正確寫法是「**旗標 + 各自執行**」：需要跨請求去重時，用布林旗標標示
+「有人正在做」，其他請求輪詢等結果，而不是 await 別人的 Promise。
+
+本 repo 實測踩到並已修正的三處：
+
+- `src/lib/d1.db.ts` — 快取 env 的 Promise → 改成只快取解析後的模組物件
+  （`getCloudflareContext()` 仍需每個請求重新呼叫，它讀的是 global scope 上
+  由 worker 進入點設定的當前請求 context）
+- `src/lib/config.ts` — `pendingConfig` → 改成 `configLoadInFlight` 旗標 + 輪詢
+- `src/lib/db.ts` — `migrationPromise` → 改成 `migrated` 旗標
+  （遷移本身冪等，storage 端有 marker，重複執行安全）
+
+---
+
 #### CF Workers vs EdgeOne Pages
 
 兩個免費方案的 Cloud Function / Worker 執行環境差異很大：
