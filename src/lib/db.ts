@@ -56,28 +56,47 @@ export function generateStorageKey(source: string, id: string): string {
 // 导出便捷方法
 export class DbManager {
   private storage: IStorage;
-  private migrationPromise: Promise<void> | null = null;
+  /**
+   * 遷移是否已完成。
+   *
+   * ⚠️ 這裡**不能**存 module 層級的 Promise。
+   *
+   * Cloudflare Workers 的一個 isolate 會**並行**服務多個請求，而 module
+   * 層級的變數在 isolate 存活期間是共用的。若把「遷移中的 Promise」存在
+   * module 層級，另一個請求 await 它會撞上 Workers 的
+   * `handle_cross_request_promise_resolution` 相容性旗標：
+   *
+   *   Error: This promise was created by a request that has since ended,
+   *   so it can never settle.
+   *
+   * → 症狀是**間歇性 500**（取決於 isolate 當下有沒有別的請求在跑），
+   *   且 CPU time 極低，不會被誤導成 CPU 限流。
+   *
+   * 因此改成「旗標 + 每次各自執行」的寫法：遷移本身冪等
+   * （storage 端有 marker 記錄），重複執行安全。
+   */
+  private migrated = false;
 
   constructor() {
     this.storage = getStorage();
-    // 启动时自动触发数据迁移（异步，不阻塞构造）
-    if (this.storage && typeof this.storage.migrateData === 'function') {
-      this.migrationPromise = this.storage.migrateData().then(async () => {
-        // 数据结构迁移完成后，执行密码哈希迁移
-        if (typeof this.storage.migratePasswords === 'function') {
-          await this.storage.migratePasswords();
-        }
-      }).catch((err) => {
-        console.error('数据迁移异常:', err);
-      });
-    }
   }
 
-  /** 等待迁移完成（内部方法，首次调用后 migrationPromise 会被置空） */
+  /** 等待遷移完成（冪等；同一請求內多次呼叫只會執行一次） */
   private async ensureMigrated(): Promise<void> {
-    if (this.migrationPromise) {
-      await this.migrationPromise;
-      this.migrationPromise = null;
+    if (this.migrated) return;
+    if (!this.storage || typeof this.storage.migrateData !== 'function') {
+      this.migrated = true;
+      return;
+    }
+    try {
+      await this.storage.migrateData();
+      // 数据结构迁移完成后，执行密码哈希迁移
+      if (typeof this.storage.migratePasswords === 'function') {
+        await this.storage.migratePasswords();
+      }
+      this.migrated = true;
+    } catch (err) {
+      console.error('数据迁移异常:', err);
     }
   }
 

@@ -58,9 +58,26 @@ let cachedConfig: AdminConfig;
 // 缓存写入时间：超过 TTL 后重新读库，
 // 使多实例部署下另一实例修改的配置（封禁、换源、公告等）能自动生效
 let cachedConfigAt = 0;
-// 正在进行中的读取，避免冷启动时并发请求同时打库
-let pendingConfig: Promise<AdminConfig> | null = null;
 const CONFIG_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * ⚠️ 這裡**不能**快取「讀取中的 Promise」（原本有個 `pendingConfig`）。
+ *
+ * Cloudflare Workers 的一個 isolate 會**並行**服務多個請求，而 module
+ * 層級的變數在 isolate 存活期間是共用的。若把 pendingConfig 這種
+ * module 層級的 Promise 給其他請求 await，會撞上 Workers 的
+ * `handle_cross_request_promise_resolution` 相容性旗標：
+ *
+ *   Error: This promise was created by a request that has since ended,
+ *   so it can never settle.
+ *
+ * → 症狀是**間歇性 500**（取決於 isolate 當下有沒有別的請求在跑），
+ *   且 CPU time 極低，不會被誤導成 CPU 限流。
+ *
+ * 保留的只有 `cachedConfig` / `cachedConfigAt` 這兩個**值** —— 值可以安全共用。
+ * 讀取中的 Promise 屬於各請求自己，不跨請求共用。
+ * 唯一代價：TTL 過期瞬間的併發請求會各打一次庫（D1 讀取很便宜，可接受）。
+ */
 
 
 // 从配置文件补充管理员配置
@@ -296,18 +313,34 @@ async function getInitConfig(configFile: string, subConfig: {
   return adminConfig;
 }
 
+/** 是否有其他請求正在讀取設定（避免冷啟動時併發打庫） */
+let configLoadInFlight = false;
+
 export async function getConfig(): Promise<AdminConfig> {
   // 命中未过期的内存缓存
   if (cachedConfig && Date.now() - cachedConfigAt < CONFIG_TTL_MS) {
     return cachedConfig;
   }
 
-  // 已有在途读取则复用，避免并发重复打库
-  if (pendingConfig) {
-    return pendingConfig;
+  // 已有其他請求在讀 → 輪詢等它把結果寫進 cachedConfig
+  // （不能用「await 別的請求的 Promise」，見上方說明）
+  if (configLoadInFlight) {
+    for (let i = 0; i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (cachedConfig && Date.now() - cachedConfigAt < CONFIG_TTL_MS) {
+        return cachedConfig;
+      }
+      if (!configLoadInFlight) break;
+    }
+    // 別的請求沒成功 → 自己讀一次
+    if (cachedConfig) {
+      cachedConfigAt = Date.now();
+      return cachedConfig;
+    }
   }
 
-  pendingConfig = (async () => {
+  configLoadInFlight = true;
+  try {
     // 读 db
     let adminConfig: AdminConfig | null = null;
     try {
@@ -338,11 +371,9 @@ export async function getConfig(): Promise<AdminConfig> {
       }
     }
     return cachedConfig;
-  })().finally(() => {
-    pendingConfig = null;
-  });
-
-  return pendingConfig;
+  } finally {
+    configLoadInFlight = false;
+  }
 }
 
 export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {

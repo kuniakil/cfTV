@@ -13,7 +13,15 @@ export const runtime = 'nodejs';
 // 最小执行间隔：该任务会遍历所有用户的播放记录/收藏并请求上游，
 // 频繁触发会造成资源浪费，这里做一层节流与互斥，避免任务堆叠
 const MIN_INTERVAL_MS = 5 * 60 * 1000;
-let runningJob: Promise<void> | null = null;
+/**
+ * 是否已有 cron job 在跑。
+ *
+ * ⚠️ 用旗標而非 `runningJob: Promise` —— Workers 的 isolate 會並行服務
+ *    多個請求，module 層級的 Promise 被其他請求 await 會撞上
+ *    `handle_cross_request_promise_resolution` 旗標而拋
+ *    「This promise was created by a request that has since ended」。
+ */
+let jobRunning = false;
 let lastRunAt = 0;
 
 export async function GET(request: NextRequest) {
@@ -21,7 +29,7 @@ export async function GET(request: NextRequest) {
   try {
     console.log('Cron job triggered:', new Date().toISOString());
 
-    if (runningJob) {
+    if (jobRunning) {
       return NextResponse.json({
         success: true,
         message: 'Cron job already running, skipped',
@@ -39,12 +47,13 @@ export async function GET(request: NextRequest) {
     }
 
     lastRunAt = now;
-    runningJob = cronJob()
+    jobRunning = true;
+    cronJob()
       .catch((err) => {
         console.error('Cron job failed:', err);
       })
       .finally(() => {
-        runningJob = null;
+        jobRunning = false;
       });
 
     return NextResponse.json({

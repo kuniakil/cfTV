@@ -78,25 +78,62 @@ function ensureStringArray(value: any[]): string[] {
  *    而本專案的 TS module 設定為 Node16/CommonJS → 靜態 import 會被
  *    TS 判為「require 一個 ESM 模組」而報錯。動態 import 同時避開
  *    這個問題，也讓 build 期（無 Worker runtime）不必載入該套件。
+ *
+ * ⚠️⚠️ **module 層級只能快取「值」，不能快取「Promise」。**
+ *
+ * Workers 的一個 isolate 會**並行**服務多個請求，而 module 層級的變數
+ * 在 isolate 存活期間是共用的。若把 Promise 存在 module 層級，
+ * 另一個請求會 await 到「前一個請求建立的 Promise」：
+ *
+ *   Error: This promise was created by a request that has since ended,
+ *   so it can never settle. With the handle_cross_request_promise_resolution
+ *   compatibility flag, a promise can only settle in the request that
+ *   created it, and settling it after that request ends is dropped.
+ *
+ * → 症狀是**間歇性 500**（看 isolate 當下有沒有別的請求在跑），
+ *   而且 CPU time 極低（3-4 ms），不會被 CPU 限流誤導成 1102。
+ *   實測 /api/favorites 約 1/3 的請求會 500，其餘 200。
+ *
+ * 正確做法：`import()` 每次呼叫都會產生一個**屬於當前請求**的 Promise
+ * （模組本身由 JS 引擎快取，重複 import 不會重複載入），
+ * 只把**解析後的模組物件**存成 module 層級的值來重用。
+ *
+ * 另外 `getCloudflareContext()` 必須**在每個請求內**呼叫 ——
+ * 它讀的是 global scope 上由 worker 進入點設定的當前請求 context。
  */
-let envPromise: Promise<Record<string, unknown>> | null = null;
+/**
+ * `@opennextjs/cloudflare/cloudflare-context` 的最小型別。
+ *
+ * 不能用 `typeof import('...')`：該套件是純 ESM，而本檔是 CommonJS
+ * module → TS1542（型別層級的 import 也要標 resolution-mode）。
+ * 這裡手動宣告實際用到的部分即可。
+ */
+interface CloudflareContextModule {
+  getCloudflareContext(options?: { async: boolean }): {
+    env: Record<string, unknown>;
+  };
+}
+
+let contextModule: CloudflareContextModule | null = null;
 
 async function getEnv(): Promise<Record<string, unknown>> {
-  if (!envPromise) {
-    envPromise = import('@opennextjs/cloudflare/cloudflare-context')
-      .then(
-        (mod) =>
-          mod.getCloudflareContext().env as unknown as Record<string, unknown>
-      )
-      .catch((e) => {
-        throw new Error(
-          '無法取得 Cloudflare context（getCloudflareContext 失敗）。' +
-            '本 adapter 只在 OpenNext for Cloudflare 的 Worker runtime 內可用。' +
-            `原始錯誤：${String((e as Error)?.message || e)}`
-        );
-      });
+  if (!contextModule) {
+    // 這個 Promise 屬於當前請求，不會跨請求共用
+    const mod = (await import(
+      '@opennextjs/cloudflare/cloudflare-context'
+    )) as unknown as CloudflareContextModule;
+    contextModule = mod;
   }
-  return envPromise;
+  try {
+    // ⚠️ 每次請求都要重新呼叫（不可快取結果）
+    return contextModule.getCloudflareContext().env;
+  } catch (e) {
+    throw new Error(
+      '無法取得 Cloudflare context（getCloudflareContext 失敗）。' +
+        '本 adapter 只在 OpenNext for Cloudflare 的 Worker runtime 內可用。' +
+        `原始錯誤：${String((e as Error)?.message || e)}`
+    );
+  }
 }
 
 async function getD1(): Promise<D1Database> {
