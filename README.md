@@ -157,6 +157,11 @@ npx wrangler d1 create cftv-db
 ]
 ```
 
+> ⚠️ **別直接貼 `wrangler d1 create` 印出來的整段**：它會依 database 名稱
+> 自動產生 binding（例如 `cftv_readme`），**必須改成 `MOONTV_DB`** ——
+> 程式碼是按這個 binding 名稱取得 D1 的（`src/lib/d1.db.ts` 的 `D1_BINDING`）。
+> binding 名稱不一致會在第一次讀寫時才爆「找不到 D1 binding」。
+
 套用 schema：
 
 ```bash
