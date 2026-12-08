@@ -12,6 +12,8 @@
 > - **新增 D1 儲存層 adapter**（`src/lib/d1.db.ts`）：Cloudflare 原生 D1，單一 CF 帳號即可完整部署。
 > - 隨附 Redis → D1 遷移腳本（`scripts/migrate-redis-to-d1.mjs`）與 Redis → Blob 遷移腳本
 >   （`scripts/migrate-redis-to-blob.mjs`，EdgeOne 部署用）。
+> - **結構化 HLS 去廣告**（`src/lib/hls-ad-filter.ts` + `/api/proxy/adfree/{m3u8,key}`）：
+>   網頁版播放器與外部播放器（如 Selene）皆可使用，僅移除切段插播廣告並維持 EXTINF/PTS 時間軸一致。
 >
 > **建置期環境變數**（`NEXT_PUBLIC_*` 為建置期常數，換值必須 rebuild）：
 > - `NEXT_PUBLIC_STORAGE_TYPE=d1`
@@ -21,6 +23,18 @@
 > - `PASSWORD=<管理員密碼>`（選填）
 >
 > 📖 部署步驟見下方〈[部署到 Cloudflare Workers](#部署到-cloudflare-workers)〉。
+>
+> ---
+>
+> ## 🧹 去廣告說明
+>
+> - **瀏覽器網頁版**：已內建於播放頁（`src/app/play/page.tsx`），開啟影片即自動過濾 m3u8 切段廣告，**無需額外設定**。
+> - **外部播放器（如 Selene）**：在客戶端的「M3U8 代理 URL」填入：
+>   ```text
+>   https://<你的網域>/api/proxy/adfree/m3u8?url=
+>   ```
+>   此路由已放行免登入驗證，且只改寫 m3u8 playlist、segment 仍直連上游 CDN，不消耗 Worker 流量。
+> - **適用範圍**：可過濾來源端以 `#EXT-X-DISCONTINUITY` 切段插播的廣告並修復播完廣告後「跳不回去」的問題；若廣告在原片壓制時已直接燒錄進視訊軌（進度條連續、可正常拖曳），則無法從 m3u8 層移除。
 >
 > ---
 >
