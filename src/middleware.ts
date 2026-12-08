@@ -123,6 +123,7 @@ function shouldSkipAuth(pathname: string): boolean {
     '/robots.txt',
     '/manifest.json',
     '/icons/',
+    '/api/proxy/adfree',
     '/logo.png',
     '/screenshot.png',
   ];
